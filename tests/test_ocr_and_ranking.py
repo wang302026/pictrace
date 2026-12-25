@@ -42,8 +42,8 @@ class OcrClueTests(unittest.TestCase):
             {"text": "DizoBuildblew up", "confidence": 0.9},
         ])
         self.assertEqual(info["queries"][0], "AuGoldMC")
-        self.assertIn("AuGoldMC", info["latin_tokens"])
-        self.assertIn("tnt", info["latin_tokens"])
+        self.assertGreaterEqual(info["latin_tokens"].index("AuGoldMC"), 0)
+        self.assertLess(info["latin_tokens"].index("AuGoldMC"), info["latin_tokens"].index("tnt"))
 
     def test_duration_parser(self):
         self.assertEqual(BilibiliAdapter._parse_duration("28:50"), 1730)
@@ -107,7 +107,7 @@ class RankingReportTests(unittest.TestCase):
         detail = {
             "task": {"title": "t", "status": "completed", "progress": 100.0,
                      "options": {"threshold": 0.85}, "stats": {}},
-            "hits": [{"candidate_id": "c1", "source_id": "c1", "platform": "sogou_images", "title": "x",
+            "hits": [{"candidate_id": "c1", "platform": "sogou_images", "title": "x",
                       "score": 1.0, "page_url": "https://example.com/p", "kind": "image"}],
             "candidates": [{"id": "c1", "query": "水手服 黑短发 动漫女头 海边",
                             "author": "tester", "published_at": "2024年4月3日 8:39",
