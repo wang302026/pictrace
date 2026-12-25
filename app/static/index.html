@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <title>PictTrace · 溯影 — 图片溯源与视频逐帧检索</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 40 40" aria-hidden="true">
+          <defs>
+            <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#39e0c4"/>
+              <stop offset="1" stop-color="#8b7cff"/>
+            </linearGradient>
+          </defs>
+          <circle cx="18" cy="18" r="11" fill="none" stroke="url(#bg)" stroke-width="3.2"/>
+          <path d="M26 26 L35 35" stroke="url(#bg)" stroke-width="3.6" stroke-linecap="round"/>
+          <circle cx="18" cy="18" r="4.2" fill="url(#bg)" opacity=".9"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-name">PictTrace</div>
+        <div class="brand-sub">溯影 · Image Provenance</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <button class="nav-item active" data-nav="new"><span class="nav-ico">＋</span><span>新建溯源</span></button>
+      <button class="nav-item" data-nav="tasks"><span class="nav-ico">▤</span><span>任务队列</span><span class="nav-badge" id="navRunningBadge"></span></button>
+      <button class="nav-item" data-nav="settings"><span class="nav-ico">⚙</span><span>设置</span></button>
+      <button class="nav-item" data-nav="platforms"><span class="nav-ico">◈</span><span>平台说明</span></button>
+    </nav>
+
+    <div class="side-footer">
+      <div class="health-pill" id="healthPill"><i></i><span>连接中…</span></div>
+      <div class="side-note">
+        严格同图 ≥ 0.85 · 视频 ≥ 5fps 抽帧<br>证据全程落盘 · 数据本地持久化
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-title">
+        <h1 id="pageTitle">新建溯源</h1>
+        <p id="pageSubtitle">上传一张图片，自动检索全平台并逐帧核对视频。</p>
+      </div>
+      <div class="topbar-actions" id="topActions"></div>
+    </header>
+
+    <div class="view-container">
+
+      <!-- ================= 新建溯源 ================= -->
+      <section class="view active" id="view-new">
+        <div class="hero-banner">
+          <div class="hero-copy">
+            <span class="eyebrow">MULTI-PLATFORM IMAGE PROVENANCE</span>
+            <h2>把一张图，查遍整个互联网</h2>
+            <p>只传一张图，<strong>不需要输入任何关键词</strong>。系统自动 OCR 读取画面文字、纠正水印名称、生成检索线索，并同时调度以图搜图、关键词图库、社区与视频平台；结果按准确度从高到低排序，明确标出“在哪里找到”。</p>
+          </div>
+          <div class="hero-stats">
+            <div><strong id="heroPlatforms">28</strong><span>内置通道</span></div>
+            <div><strong>0.85</strong><span>严格阈值</span></div>
+            <div><strong>≥5fps</strong><span>逐帧抽检</span></div>
+          </div>
+        </div>
+
+        <form id="newTaskForm" autocomplete="off">
+          <div class="card">
+            <div class="card-head">
+              <div class="step-badge">1</div>
+              <div>
+                <h3>目标图片</h3>
+                <p>支持拖拽/上传本地图，或直接粘贴公网图片 URL。图片只保存在本机数据卷。</p>
+              </div>
+            </div>
+
+            <div class="source-tabs">
+              <button type="button" class="source-tab active" data-source-tab="upload">本地上传</button>
+              <button type="button" class="source-tab" data-source-tab="url">图片 URL</button>
+            </div>
+
+            <div id="sourceUpload" class="source-panel active">
+              <div class="dropzone" id="dropzone">
+                <input type="file" id="fileInput" accept="image/*">
+                <div class="dropzone-inner" id="dropzoneEmpty">
+                  <div class="drop-icon">⇪</div>
+                  <div class="drop-title">拖拽图片到这里，或点击选择文件</div>
+                  <div class="drop-hint">JPG / PNG / WebP / GIF / AVIF · 最大 60MB · 建议使用无水印较大原图</div>
+                </div>
+                <div class="file-preview hidden" id="filePreview">
+                  <img id="previewImg" alt="目标预览">
+                  <div class="file-meta">
+                    <strong id="previewName"></strong>
+                    <span id="previewSize"></span>
+                    <button type="button" class="btn ghost small" id="changeFileBtn">更换图片</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="sourceUrl" class="source-panel">
+              <label class="field">
+                <span>公网图片 URL</span>
+                <input type="url" id="imageUrlInput" placeholder="https://example.com/target.png" autocomplete="off">
+              </label>
+              <p class="hint">适用于图库直链或已有公开链接；服务端会先下载并计算 pHash/dHash 指纹。</p>
+            </div>
+
+            <div class="form-grid two">
+              <label class="field">
+                <span>任务标题（可选，不填自动用文件名）</span>
+                <input type="text" id="taskTitle" maxlength="120" placeholder="例如：B站截图 · 自动溯源">
+              </label>
+            </div>
+            <div class="auto-clue-box">
+              <div class="auto-clue-icon">◎</div>
+              <div>
+                <strong>只输入图片就够了，不需要关键词</strong>
+                <p>系统会自动完成：<b>OCR 读取画面文字</b> → <b>纠错被裁切的上传者名</b>（例如 <code>uGoldMc</code> → <code>AuGoldMC</code>）→ <b>构造检索线索</b> → 以图搜图 + 关键词平台 + 视频逐帧比对。纯插画没有文字时，自动改用内嵌题材词包或视觉模型识别。</p>
+              </div>
+            </div>
+            <details class="advanced-hint">
+              <summary>可选：手动补充线索（不填也能运行）</summary>
+              <div class="form-grid two" style="margin-top:10px">
+                <label class="field">
+                  <span>补充说明</span>
+                  <input type="text" id="taskDescription" maxlength="300" placeholder="例如：黑短发 齐刘海 白色水手服 红领巾 灰绿海面">
+                </label>
+                <label class="field">
+                  <span>补充关键词（每行一条）</span>
+                  <textarea id="taskKeywords" rows="2" placeholder="留空即可，系统会自动生成"></textarea>
+                </label>
+              </div>
+            </details>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div class="step-badge">2</div>
+              <div>
+                <h3>平台范围</h3>
+                <p>可按类别筛选并自由勾选。带钥匙/Cookie 标记的通道建议先在设置中配置凭证。</p>
+              </div>
+              <div class="card-head-right">
+                <span class="selected-count" id="selectedPlatformCount">0 个已选</span>
+                <button type="button" class="btn ghost small" id="selectRecommendedBtn">推荐</button>
+                <button type="button" class="btn ghost small" id="selectAllBtn">全选</button>
+                <button type="button" class="btn ghost small" id="clearPlatformsBtn">清空</button>
+              </div>
+            </div>
+            <div class="filter-chips" id="platformFilters">
+              <button type="button" class="chip active" data-cat="all">全部</button>
+              <button type="button" class="chip" data-cat="reverse">以图搜图</button>
+              <button type="button" class="chip" data-cat="image">图片搜索</button>
+              <button type="button" class="chip" data-cat="social">社区平台</button>
+              <button type="button" class="chip" data-cat="dork">网页检索</button>
+              <button type="button" class="chip" data-cat="video">视频抽帧</button>
+              <button type="button" class="chip" data-cat="booru">图库 / Booru</button>
+            </div>
+            <div class="platform-grid" id="platformGrid">
+              <div class="loading-placeholder">正在读取平台列表…</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div class="step-badge">3</div>
+              <div>
+                <h3>扫描深度（一般不用改）</h3>
+                <p>默认阈值 0.85；低于阈值的候选只标记为“疑似/待验证”。视频始终以 ≥5fps 抽帧；≥5 分钟的长视频自动用 B站 Storyboard 预筛时间窗后远程抽帧，不下载整片。</p>
+              </div>
+              <div class="card-head-right preset-group" id="presetGroup">
+                <button type="button" class="preset-btn" data-preset="quick">快速</button>
+                <button type="button" class="preset-btn active" data-preset="standard">标准</button>
+                <button type="button" class="preset-btn" data-preset="deep">深度</button>
+                <button type="button" class="preset-btn" data-preset="extreme">极致</button>
+              </div>
+            </div>
+
+            <div class="form-grid four">
+              <label class="field">
+                <span>命中阈值 <b id="thresholdValue">0.85</b></span>
+                <input type="range" id="optThreshold" min="0.70" max="0.98" step="0.01" value="0.85">
+              </label>
+              <label class="field">
+                <span>疑似区间宽度</span>
+                <input type="number" id="optSuspectMargin" min="0" max="0.30" step="0.01" value="0.10">
+              </label>
+              <label class="field">
+                <span>每通道页数</span>
+                <input type="number" id="optMaxPages" min="1" max="10" step="1" value="2">
+              </label>
+              <label class="field">
+                <span>每通道最多候选</span>
+                <input type="number" id="optMaxResults" min="1" max="500" step="1" value="80">
+              </label>
+              <label class="field">
+                <span>每通道最多关键词</span>
+                <input type="number" id="optMaxQueries" min="1" max="30" step="1" value="6">
+              </label>
+              <label class="field">
+                <span>平台并发</span>
+                <input type="number" id="optPlatformConcurrency" min="1" max="16" step="1" value="4">
+              </label>
+              <label class="field">
+                <span>图片下载并发</span>
+                <input type="number" id="optDownloadConcurrency" min="1" max="32" step="1" value="8">
+              </label>
+              <label class="field">
+                <span>命中后展开笔记图集数</span>
+                <input type="number" id="optMaxNoteExpansions" min="0" max="60" step="1" value="15">
+              </label>
+            </div>
+
+            <div class="toggle-row">
+              <label class="switch-label">
+                <input type="checkbox" id="optVideoEnabled" checked>
+                <span class="switch"></span>
+                <span>启用视频扫描（下载候选视频并逐帧比对）</span>
+              </label>
+              <label class="switch-label">
+                <input type="checkbox" id="optExpandNotes" checked>
+                <span class="switch"></span>
+                <span>展开笔记正文全部配图（小红书等，不只比封面）</span>
+              </label>
+            </div>
+
+            <div class="form-grid four video-options" id="videoOptions">
+              <label class="field">
+                <span>视频抽帧帧率（最低 5fps）</span>
+                <input type="number" id="optVideoFps" min="5" max="30" step="0.5" value="5">
+              </label>
+              <label class="field">
+                <span>单视频最长秒数（短于此时长走整片下载）</span>
+                <input type="number" id="optVideoMaxSeconds" min="10" max="21600" step="10" value="300">
+              </label>
+              <label class="field">
+                <span>长视频 Storyboard 时间窗数</span>
+                <input type="number" id="optVideoWindows" min="1" max="12" step="1" value="5">
+              </label>
+              <label class="field">
+                <span>每平台视频候选上限</span>
+                <input type="number" id="optVideoPerPlatform" min="0" max="100" step="1" value="5">
+              </label>
+              <label class="field">
+                <span>整任务视频总数上限</span>
+                <input type="number" id="optVideoTotal" min="0" max="200" step="1" value="20">
+              </label>
+            </div>
+
+            <div class="form-grid two">
+              <label class="field">
+                <span>Booru 英文标签 <small>每行一组，可用空格表示 AND</small></span>
+                <textarea id="optBooruTags" rows="2" placeholder="sailor_uniform black_hair short_hair ocean"></textarea>
+              </label>
+              <label class="field">
+                <span>Bing 站点定向域名 <small>每行一个域名</small></span>
+                <textarea id="optDorkSites" rows="2" placeholder="zhihu.com&#10;tieba.baidu.com&#10;lofter.com&#10;pinterest.com&#10;x.com"></textarea>
+              </label>
+            </div>
+          </div>
+
+          <div class="submit-bar">
+            <div class="submit-summary" id="submitSummary">选择图片并配置平台后开始溯源。</div>
+            <button type="submit" class="btn primary large" id="startTaskBtn">
+              <span class="btn-label">开始全平台溯源</span>
+              <span class="spinner hidden"></span>
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <!-- ================= 任务队列 ================= -->
+      <section class="view" id="view-tasks">
+        <div class="toolbar card">
+          <div class="filter-chips" id="taskStatusFilters">
+            <button type="button" class="chip active" data-status="">全部</button>
+            <button type="button" class="chip" data-status="running">进行中</button>
+            <button type="button" class="chip" data-status="queued">排队中</button>
+            <button type="button" class="chip" data-status="completed">已完成</button>
+            <button type="button" class="chip" data-status="failed">失败</button>
+            <button type="button" class="chip" data-status="cancelled">已取消</button>
+          </div>
+          <div class="toolbar-right">
+            <button type="button" class="btn ghost small" id="refreshTasksBtn">↻ 刷新</button>
+            <button type="button" class="btn primary small" data-go-new>＋ 新建溯源</button>
+          </div>
+        </div>
+        <div id="tasksList" class="tasks-list"><div class="loading-placeholder">正在读取任务…</div></div>
+      </section>
+
+      <!-- ================= 任务详情 ================= -->
+      <section class="view" id="view-task">
+        <div id="taskDetail"><div class="loading-placeholder">正在读取任务详情…</div></div>
+      </section>
+
+      <!-- ================= 设置 ================= -->
+      <section class="view" id="view-settings">
+        <form id="settingsForm" autocomplete="off">
+          <div class="settings-grid">
+            <div class="card">
+              <div class="card-head"><div class="step-badge">⚙</div><div><h3>匹配与扫描引擎</h3><p>全局默认值；新建任务时仍可单独覆盖。</p></div></div>
+              <div class="form-grid three">
+                <label class="field"><span>命中阈值</span><input data-setting="threshold" data-type="number" type="number" min="0.5" max="0.995" step="0.01"></label>
+                <label class="field"><span>疑似区间宽度</span><input data-setting="suspect_margin" data-type="number" type="number" min="0" max="0.3" step="0.01"></label>
+                <label class="field"><span>最低入库分数</span><input data-setting="min_store_score" data-type="number" type="number" min="0" max="0.9" step="0.01"></label>
+                <label class="field"><span>视频抽帧 fps（≥5）</span><input data-setting="video_fps" data-type="number" type="number" min="5" max="30" step="0.5"></label>
+                <label class="field"><span>单视频最长秒数</span><input data-setting="video_max_seconds" data-type="number" type="number" min="10" max="7200"></label>
+                <label class="field"><span>单视频最大抽帧数</span><input data-setting="video_max_frames" data-type="number" type="number" min="50" max="50000"></label>
+                <label class="field"><span>每平台视频候选上限</span><input data-setting="video_max_candidates_per_platform" data-type="number" type="number" min="0" max="100"></label>
+                <label class="field"><span>整任务视频总数上限</span><input data-setting="video_max_total" data-type="number" type="number" min="0" max="200"></label>
+                <label class="field"><span>默认每通道页数</span><input data-setting="max_pages" data-type="number" type="number" min="1" max="10"></label>
+                <label class="field"><span>默认每通道候选数</span><input data-setting="max_results_per_platform" data-type="number" type="number" min="1" max="500"></label>
+                <label class="field"><span>默认每通道关键词数</span><input data-setting="max_queries_per_platform" data-type="number" type="number" min="1" max="30"></label>
+                <label class="field"><span>笔记图集展开上限</span><input data-setting="max_note_expansions" data-type="number" type="number" min="0" max="60"></label>
+                <label class="field"><span>平台并发</span><input data-setting="platform_concurrency" data-type="number" type="number" min="1" max="16"></label>
+                <label class="field"><span>图片下载并发</span><input data-setting="download_concurrency" data-type="number" type="number" min="1" max="32"></label>
+                <label class="field"><span>同时运行任务数</span><input data-setting="task_concurrency" data-type="number" type="number" min="1" max="4"></label>
+                <label class="field"><span>单通道超时（秒）</span><input data-setting="adapter_timeout" data-type="number" type="number" min="15" max="1200"></label>
+              </div>
+              <div class="toggle-row">
+                <label class="switch-label"><input data-setting="video_enabled" data-type="bool" type="checkbox"><span class="switch"></span><span>默认启用视频抽帧扫描</span></label>
+                <label class="switch-label"><input data-setting="expand_notes" data-type="bool" type="checkbox"><span class="switch"></span><span>默认展开笔记全部配图</span></label>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><div class="step-badge">⇄</div><div><h3>网络、超时与下载限制</h3><p>每个域名自动限速；支持 HTTP/SOCKS 代理。</p></div></div>
+              <div class="form-grid two">
+                <label class="field span-2"><span>代理 URL（可选）</span><input data-setting="proxy_url" type="text" placeholder="http://127.0.0.1:7890 或 socks5://..."></label>
+                <label class="field"><span>请求超时（秒）</span><input data-setting="request_timeout" data-type="number" type="number" min="5" max="120" step="1"></label>
+                <label class="field"><span>同域请求间隔（秒）</span><input data-setting="request_delay" data-type="number" type="number" min="0" max="5" step="0.1"></label>
+                <label class="field"><span>图片下载超时（秒）</span><input data-setting="download_timeout" data-type="number" type="number" min="5" max="120" step="1"></label>
+                <label class="field"><span>单图最大 MB</span><input data-setting="max_download_mb" data-type="number" type="number" min="1" max="300"></label>
+                <label class="field"><span>单视频最大 MB</span><input data-setting="max_video_mb" data-type="number" type="number" min="10" max="2000"></label>
+                <label class="field span-2"><span>User-Agent</span><textarea data-setting="user_agent" rows="2"></textarea></label>
+              </div>
+            </div>
+
+            <div class="card span-2">
+              <div class="card-head"><div class="step-badge">🔑</div><div><h3>平台凭证（Cookie / API Key）</h3><p>凭证只保存在本机 SQLite，接口返回脱敏；留空表示保持当前值。</p></div></div>
+              <div class="form-grid two">
+                <label class="field"><span>B站 Cookie <small>bilibili_cookie</small></span><textarea data-setting="bilibili_cookie" data-secret="true" rows="2" placeholder="留空不修改"></textarea></label>
+                <label class="field"><span>小红书 Cookie <small>xiaohongshu_cookie</small></span><textarea data-setting="xiaohongshu_cookie" data-secret="true" rows="2" placeholder="留空不修改"></textarea></label>
+                <label class="field"><span>抖音 Cookie <small>douyin_cookie</small></span><textarea data-setting="douyin_cookie" data-secret="true" rows="2" placeholder="留空不修改"></textarea></label>
+                <label class="field"><span>Pixiv Cookie <small>pixiv_cookie</small></span><textarea data-setting="pixiv_cookie" data-secret="true" rows="2" placeholder="留空不修改"></textarea></label>
+                <label class="field"><span>微博 Cookie <small>weibo_cookie</small></span><textarea data-setting="weibo_cookie" data-secret="true" rows="2" placeholder="留空不修改"></textarea></label>
+                <label class="field"><span>Twitter/X Cookie <small>twitter_cookie</small></span><textarea data-setting="twitter_cookie" data-secret="true" rows="2" placeholder="留空不修改"></textarea></label>
+                <label class="field"><span>SerpAPI Key <small>serpapi_key · Google Lens</small></span><input data-setting="serpapi_key" data-secret="true" type="password" placeholder="留空不修改"></label>
+                <label class="field"><span>Bing Visual Search Key <small>bing_visual_search_key</small></span><input data-setting="bing_visual_search_key" data-secret="true" type="password" placeholder="留空不修改"></label>
+                <label class="field"><span>TinEye API Key <small>tineye_api_key</small></span><input data-setting="tineye_api_key" data-secret="true" type="password" placeholder="留空不修改"></label>
+                <label class="field"><span>SauceNAO API Key <small>saucenao_api_key（可选）</small></span><input data-setting="saucenao_api_key" data-secret="true" type="password" placeholder="留空不修改"></label>
+                <label class="field"><span>Gelbooru API Key <small>gelbooru_api_key（可选）</small></span><input data-setting="gelbooru_api_key" data-secret="true" type="password" placeholder="留空不修改"></label>
+                <label class="field"><span>Gelbooru User ID <small>gelbooru_user_id（可选）</small></span><input data-setting="gelbooru_user_id" data-secret="true" type="password" placeholder="留空不修改"></label>
+              </div>
+              <p class="hint">配置后可在右上角“平台说明”查看各通道可用状态；触发平台验证时只跳过该通道，不会绕过验证。</p>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><div class="step-badge">✦</div><div><h3>自动识图与视觉模型</h3><p>内置 RapidOCR 自动读取画面文字；可选 OpenAI 兼容 Vision 接口进一步自动识图扩词。</p></div></div>
+              <label class="switch-label"><input data-setting="vision_enabled" data-type="bool" type="checkbox"><span class="switch"></span><span>启用视觉模型自动生成检索关键词</span></label>
+              <div class="form-grid two" style="margin-top:12px">
+                <label class="field span-2"><span>API Base URL</span><input data-setting="vision_api_base" type="text" placeholder="https://api.openai.com/v1"></label>
+                <label class="field"><span>模型名</span><input data-setting="vision_model" type="text" placeholder="gpt-4o-mini / qwen2.5-vl..."></label>
+                <label class="field"><span>API Key</span><input data-setting="vision_api_key" data-secret="true" type="password" placeholder="留空不修改"></label>
+                <label class="field span-2"><span>兜底关键词包（仅在图片无 OCR 文字且未启用视觉模型时使用，每行一条）</span><textarea data-setting="default_keywords" rows="7"></textarea></label>
+                <label class="field"><span>Booru 默认英文标签（每行一组）</span><textarea data-setting="booru_tags" rows="3"></textarea></label>
+                <label class="field"><span>Bing 站点定向域名</span><textarea data-setting="dork_sites" rows="3"></textarea></label>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><div class="step-badge">▤</div><div><h3>报告与溯源日志</h3><p>每轮任务自动生成 Markdown / JSON 报告，可追加到统一日志。</p></div></div>
+              <div class="toggle-row column">
+                <label class="switch-label"><input data-setting="auto_append_log" data-type="bool" type="checkbox"><span class="switch"></span><span>任务完成后自动追加到溯源日志</span></label>
+              </div>
+              <label class="field"><span>日志文件名（保存在数据目录）</span><input data-setting="log_file_name" type="text" placeholder="溯源日志.md"></label>
+              <div class="info-list">
+                <div><span>匹配公式</span><code>0.64×template + 0.28×hash + 0.08×color</code></div>
+                <div><span>视频帧公式</span><code>0.68×template + 0.24×cropHash + 0.08×color</code></div>
+                <div><span>二次复验</span><code>疑似片段逐原生帧复核</code></div>
+                <div><span>截图命名</span><code>命中_平台_视频号_时间点.png</code></div>
+              </div>
+              <div class="btn-row">
+                <a class="btn ghost small" href="/api/search-log" target="_blank" rel="noopener">查看日志 JSON</a>
+                <button type="button" class="btn ghost small" id="resetSettingsBtn">恢复表单默认值</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="submit-bar">
+            <div class="submit-summary" id="settingsSummary">修改后点击保存；正在运行的任务继续使用创建时的参数。</div>
+            <button type="submit" class="btn primary large" id="saveSettingsBtn">保存全部设置</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- ================= 平台说明 ================= -->
+      <section class="view" id="view-platforms">
+        <div class="card">
+          <div class="card-head">
+            <div class="step-badge">◈</div>
+            <div><h3>平台通道说明</h3><p>所有平台统一输出候选，再由同一套严格比对引擎复核；平台变化或风控失败只记日志，不影响其他通道。</p></div>
+            <div class="card-head-right"><button type="button" class="btn ghost small" id="refreshPlatformsBtn">↻ 刷新状态</button></div>
+          </div>
+          <div id="platformsTable"><div class="loading-placeholder">正在读取平台状态…</div></div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+</div>
+
+<div id="toast" class="toast"></div>
+<div id="lightbox" class="lightbox hidden">
+  <button type="button" class="lightbox-close" id="lightboxClose">×</button>
+  <img id="lightboxImg" alt="证据大图">
+  <div class="lightbox-caption" id="lightboxCaption"></div>
+</div>
+<div id="modal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head"><strong id="modalTitle"></strong><button type="button" class="modal-close" id="modalClose">×</button></div>
+    <pre id="modalBody" class="modal-body"></pre>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
