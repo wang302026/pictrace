@@ -1,0 +1,93 @@
+name: Import initial v1.0.0 source
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  import-project:
+    if: github.run_number == 1
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Download verified PictTrace archive
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o /tmp/pictrace.zip "https://aka.doubaocdn.com/s/UPKXgooi3G"
+          rm -rf /tmp/pictrace-src && mkdir -p /tmp/pictrace-src
+          unzip -q /tmp/pictrace.zip -d /tmp/pictrace-src
+          cp -a /tmp/pictrace-src/pictrace/. .
+          rm -f .github/workflows/import-source.yml
+
+      - name: Write version metadata and changelog
+        run: |
+          set -euo pipefail
+          printf 'v1.0.0\n' > VERSION
+          cat > CHANGELOG.md <<'EOF'
+          # Changelog
+
+          ## v1.0.0 — 首个 GitHub 版本（2026-12-26）
+
+          - 首次完整上传 PictTrace · 溯影：只上传一张图片即可自动 OCR 提取线索、并发检索 28 个平台/渠道，并对图片与视频帧进行严格同图判定（默认阈值 0.85）。
+          - 支持 x86_64 / ARM64 Linux 的 Dockerfile、docker-compose.yml 与 GitHub Actions 多架构构建工作流。
+          - 支持 B 站 Storyboard 长视频时间窗预筛 + 远程 5fps 抽帧逐帧比对。
+          - 随附 36 项单元测试、CLI 客户端、完整 REST API 与中文 README。
+          - 对应内部交付构建：1.1.0。
+          EOF
+
+      - name: Commit full project
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "v1.0.0: import PictTrace source, Docker setup, docs and tests"
+
+      - name: Tag and push v1.0.0
+        run: |
+          set -euo pipefail
+          git tag -a v1.0.0 -m "PictTrace v1.0.0 — 首个版本"
+          git push origin HEAD:main
+          git push origin v1.0.0
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cat > /tmp/release-notes.md <<'EOF'
+          # PictTrace · 溯影 v1.0.0
+
+          **首个版本**：带 Web 界面与 Docker 配置的图片溯源 + 视频同帧检索系统，支持 amd64 / arm64 Linux。
+
+          ## 主要能力
+
+          - 只上传一张图片，无需输入关键词：自动 OCR 提取画面文字与作者线索
+          - 28 个平台/渠道：搜狗图片、堆糖、花瓣、微博、B 站、小红书、抖音、Booru 图库、以图搜图等
+          - 严格同图匹配：多尺度模板匹配 + 感知哈希双门控，默认阈值 0.85
+          - B 站长视频 storyboard 时间窗预筛 + 远程 5fps 抽帧逐帧比对
+          - 按准确度排序，并标明平台、检索词、搜索名次、作者、发布时间、出处链接与对比截图
+          - Web SPA、REST API、CLI、Markdown/JSON/ZIP 报告
+
+          ## 启动
+
+          ```bash
+          docker compose up -d --build
+          # 打开 http://localhost:8000
+          ```
+
+          多架构构建：
+
+          ```bash
+          docker buildx build --platform linux/amd64,linux/arm64 -t pictrace:v1.0.0 .
+          ```
+          EOF
+          gh release create v1.0.0 --title "PictTrace v1.0.0 · 溯影" --notes-file /tmp/release-notes.md
