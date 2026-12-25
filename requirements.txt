@@ -1,0 +1,14 @@
+fastapi>=0.115.0,<1.0
+uvicorn>=0.30.0,<1.0
+httpx>=0.27.0,<1.0
+pillow>=10.3.0,<12.0
+# RapidOCR 1.4.4 depends on opencv-python (non-headless); Docker image ships libGL/libglib.
+opencv-python>=4.10.0,<5.0
+numpy>=1.26.0,<2.3
+rapidocr-onnxruntime>=1.4.4,<1.5
+onnxruntime>=1.20.0,<2.0
+jieba>=0.42.1,<1.0
+beautifulsoup4>=4.12.0,<5.0
+lxml>=5.2.0,<6.0
+python-multipart>=0.0.9
+yt-dlp>=2024.8.6

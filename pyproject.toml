@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pictrace"
+version = "1.1.0"
+description = "PictTrace · 溯影 — self-hosted multi-platform image provenance and frame-accurate video matching"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115.0,<1.0",
+  "uvicorn>=0.30.0,<1.0",
+  "httpx>=0.27.0,<1.0",
+  "pillow>=10.3.0,<12.0",
+  "opencv-python-headless>=4.10.0,<5.0",
+  "numpy>=1.26.0,<3.0",
+  "beautifulsoup4>=4.12.0,<5.0",
+  "lxml>=5.2.0,<6.0",
+  "python-multipart>=0.0.9",
+  "yt-dlp>=2024.8.6",
+]
+
+[tool.setuptools]
+packages = ["app", "app.adapters"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

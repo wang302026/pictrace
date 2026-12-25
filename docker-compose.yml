@@ -1,0 +1,38 @@
+services:
+  pictrace:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: pictrace:1.0.0
+    container_name: pictrace
+    restart: unless-stopped
+    ports:
+      - "${PICTRACE_BIND:-0.0.0.0}:${PICTRACE_PORT_HOST:-8000}:8000"
+    environment:
+      PICTRACE_DATA_DIR: /app/data
+      PICTRACE_HOST: 0.0.0.0
+      PICTRACE_PORT: 8000
+      PICTRACE_ALLOW_PRIVATE_URLS: "${PICTRACE_ALLOW_PRIVATE_URLS:-0}"
+      PICTRACE_AUTH_USER: "${PICTRACE_AUTH_USER:-}"
+      PICTRACE_AUTH_PASSWORD: "${PICTRACE_AUTH_PASSWORD:-}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      - pictrace_data:/app/data
+      # To use a host directory instead, comment the named volume above and use:
+      # - ./data:/app/data   # then: mkdir -p data && sudo chown 10001:10001 data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 4g
+    # Increase shared memory if you scan long/high-resolution videos with OpenCV:
+    # shm_size: "1gb"
+
+volumes:
+  pictrace_data:
+    name: pictrace_data
