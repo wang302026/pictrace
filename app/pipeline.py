@@ -318,8 +318,7 @@ class Pipeline:
                         if status == "verified":
                             rel_local = f"hits/命中_{safe_plat}_{cid[:8]}{ext}"
                         elif status == "suspect":
-                            dest_rel = f"candidates/{task_id}/{cid}{ext}"
-                            rel_local = rel_local if False else dest_rel
+                            rel_local = f"candidates/{task_id}/{cid}{ext}"
                         else:
                             rel_local = f"candidates/{task_id}/{cid}{ext}"
                         local_path = self.config.data_dir / rel_local
@@ -493,10 +492,18 @@ class Pipeline:
                           f"≥{options['video_fps']}fps 抽帧逐帧比对")
                 videos_done = 0
                 total_videos = max(1, len(selected_videos))
+                strong_clue_hit = False
                 for adapter, cand in selected_videos:
                     if cancel_event.is_set():
                         cancelled = True
                         raise TaskCancelled()
+                    # A danmaku/caption clue match (hint >= 0.9) is far stronger than generic
+                    # uploader-name ordering.  Once such a candidate is verified, skip lower-priority
+                    # author uploads instead of spending minutes scanning unrelated videos.
+                    if strong_clue_hit:
+                        self._log(task_id, "info",
+                                  f"已由强线索候选锁定高置信命中，停止扫描其余视频候选：{cand.title or cand.page_url}")
+                        break
                     ch = channel_entry(adapter.id)
                     base_prog = 66 + (26 * videos_done / total_videos)
                     self.db.update_task(task_id, progress=round(base_prog, 1),
@@ -670,6 +677,8 @@ class Pipeline:
                             stats["verified_hits"] += 1
                             stats["video_hits"] += 1
                             ch["hits"] = int(ch.get("hits") or 0) + 1
+                            if float(cand.similarity_hint or 0.0) >= 0.9:
+                                strong_clue_hit = True
                             self.db.add_hit(
                                 task_id, stored["id"], cand_dict, score=score, kind="video",
                                 timestamp_sec=float(scan.best_time or 0),

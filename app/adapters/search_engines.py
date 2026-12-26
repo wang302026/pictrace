@@ -1,10 +1,13 @@
 """Keyword image/video adapters: Sogou, Yandex Images, Duitang, Huaban, Weibo, Bilibili."""
 from __future__ import annotations
 
+import difflib
 import html
 import json
 import re
 import time
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import cv2
 import numpy as np
@@ -78,6 +81,7 @@ class SogouImagesAdapter(BaseAdapter):
     id = "sogou_images"
     name = "搜狗图片"
     category = "image"
+    kinds = ("image",)
     default_enabled = True
     description = "搜狗图片关键词搜索，解析页面初始状态；国内图片搬运/头像合集覆盖较好，无需登录。"
     homepage = "https://pic.sogou.com/"
@@ -141,12 +145,10 @@ def parse_yandex_html(text: str) -> list[dict]:
     parts = text.split('"image":"//avatars.mds.yandex.net')[1:]
     for part in parts:
         im = re.search(r'^([^"]+)', part)
-        if not im:
+        om = re.search(r'"origUrl":"([^"]+)"', part[:8000])
+        if not im or not om:
             continue
         thumb = "https://avatars.mds.yandex.net" + im.group(1).replace("\\u0026", "&").replace("\\/", "/")
-        om = re.search(r'"origUrl":"([^"]+)"', part[:8000])
-        if not om:
-            continue
         orig = html.unescape(om.group(1)).replace("\\u0026", "&").replace("\\/", "/")
         if not orig or orig in seen:
             continue
@@ -610,58 +612,303 @@ class BilibiliAdapter(BaseAdapter):
             return nums[0] * 3600 + nums[1] * 60 + nums[2]
         return 0
 
+    @staticmethod
+    def _norm_clue(text: str) -> str:
+        return re.sub(r"[\s\W_]+", "", str(text or ""), flags=re.UNICODE).lower()
+
+    @classmethod
+    def _clue_match_score(cls, text: str, clues: list[str]) -> tuple[float, str]:
+        """Fuzzy overlap between a danmaku line and OCR/search clues."""
+        nt = cls._norm_clue(text)
+        if len(nt) < 4:
+            return 0.0, ""
+        best, best_clue = 0.0, ""
+        for clue in clues:
+            nc = cls._norm_clue(clue)
+            if len(nc) < 4:
+                continue
+            # OCR often splits one subtitle line into chunks ("防卡 威都"): if every
+            # meaningful chunk appears close together in the danmaku, treat it as a strong match.
+            raw_toks = [cls._norm_clue(t) for t in re.split(r"\s+", str(clue or "").strip())]
+            toks = [t for t in raw_toks if len(t) >= 2]
+            spans = []
+            for t in toks:
+                pat = ".{0,2}".join(re.escape(ch) for ch in t)
+                mm = re.search(pat, nt)
+                if not mm:
+                    spans = []
+                    break
+                spans.append((mm.start(), mm.end()))
+            if len(spans) == len(toks):
+                span = max(e for _, e in spans) - min(a for a, _ in spans)
+                if span <= max(18, sum(len(t) for t in toks) * 4):
+                    sc = min(0.96, 0.74 + 0.04 * len(toks))
+                    if sc > best:
+                        best, best_clue = sc, clue
+                    continue
+            m = difflib.SequenceMatcher(None, nc, nt, autojunk=False).find_longest_match(
+                0, len(nc), 0, len(nt)
+            )
+            denom = max(4, min(len(nc), len(nt))) if len(nc) >= 8 else len(nc)
+            ratio = m.size / float(denom)
+            if m.size < 4 and nc not in nt:
+                continue
+            if ratio > best:
+                best, best_clue = ratio, clue
+        return min(1.0, best), best_clue
+
+    def _author_danmaku_prefilter(self, ctx: SearchContext, cands: list[Candidate],
+                                  headers: dict, clues: list[str]) -> int:
+        """Fetch Bilibili danmaku for author uploads and prioritize videos whose
+        on-screen text (captions/danmaku) matches the OCR clues."""
+        clues = [c for c in clues if len(self._norm_clue(c)) >= 4][:16]
+        if not clues or not cands:
+            return 0
+        client = ctx.http.client
+        ua = headers.get("User-Agent") or self.UA
+        cookie = headers.get("Cookie", "")
+        base_h = {"User-Agent": ua, "Referer": "https://www.bilibili.com/"}
+        if cookie:
+            base_h["Cookie"] = cookie
+
+        def one(cand: Candidate) -> int:
+            bv = cand.external_id or cand.extra.get("bvid")
+            if not bv:
+                return 0
+            try:
+                time.sleep(0.12)
+                cid = 0
+                vd = {}
+                try:
+                    vr = client.get("https://api.bilibili.com/x/web-interface/view",
+                                    params={"bvid": bv}, headers=base_h, timeout=12)
+                    if vr.status_code == 200:
+                        vj = vr.json()
+                        if vj.get("code") == 0:
+                            vd = vj.get("data") or {}
+                            cid = vd.get("cid") or 0
+                except Exception:
+                    pass
+                if not cid:
+                    mua = ("Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) "
+                           "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148")
+                    mr = client.get(f"https://m.bilibili.com/video/{bv}",
+                                    headers={"User-Agent": mua, "Referer": "https://www.bilibili.com/"}, timeout=12)
+                    if mr.status_code != 200:
+                        return 0
+                    mm = re.search(r'"cid":(\d+)', mr.text)
+                    if not mm:
+                        return 0
+                    cid = int(mm.group(1))
+                    dm = re.search(r'"duration":(\d+)', mr.text)
+                    if dm:
+                        vd["duration"] = int(dm.group(1))
+                if not cid:
+                    return 0
+                cand.extra["cid"] = cid
+                if vd.get("duration"):
+                    cand.extra["duration"] = int(vd.get("duration") or 0)
+                if not cand.title and vd.get("title"):
+                    cand.title = str(vd.get("title") or "")
+                time.sleep(0.12)
+                xr = client.get(f"https://comment.bilibili.com/{cid}.xml", headers=base_h, timeout=12)
+                if xr.status_code != 200:
+                    return 0
+                try:
+                    root = ET.fromstring(xr.content)
+                except Exception:
+                    return 0
+                best = 0.0
+                best_clue = ""
+                times: list[float] = []
+                for el in root.iter("d"):
+                    txt = el.text or ""
+                    if len(txt) < 4:
+                        continue
+                    sc, clue = self._clue_match_score(txt, clues)
+                    if sc < 0.62:
+                        continue
+                    if sc > best:
+                        best, best_clue = sc, clue
+                    try:
+                        times.append(float((el.attrib.get("p") or "0").split(",")[0]))
+                    except Exception:
+                        pass
+                if times:
+                    cand.extra["danmaku_times"] = sorted(set(round(t, 2) for t in times))[:20]
+                    cand.extra["danmaku_match"] = round(best, 3)
+                    cand.extra["danmaku_clue"] = best_clue[:60]
+                    # CJK subtitle fragments are far more discriminative than player IDs
+                    # ("zNyxblewup") that recur across every video in the same series.
+                    cjk = len(re.findall(r"[\u4e00-\u9fff]", best_clue or ""))
+                    quality = best * (1.25 if cjk >= 2 else 0.85)
+                    cand.similarity_hint = min(0.999, 0.95 + 0.05 * min(1.0, quality))
+                    return 1
+            except Exception:
+                return 0
+            return 0
+
+        matched = 0
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="bili-dm") as pool:
+            futs = [pool.submit(one, c) for c in cands]
+            for fut in as_completed(futs):
+                try:
+                    matched += int(fut.result() or 0)
+                except Exception:
+                    pass
+        if matched:
+            top = sorted([c for c in cands if c.extra.get("danmaku_match")],
+                         key=lambda c: -(c.similarity_hint or 0.0))[:5]
+            brief = " / ".join(f"{c.title[:18]}({c.extra.get('danmaku_match')})" for c in top)
+            ctx.info(f"[B站] 弹幕文字线索预筛：{len(cands)} 个作者视频中有 {matched} 个命中 OCR 文案；前 {len(top)}：{brief}")
+        return matched
+
+    def _search_html_fallback(self, ctx: SearchContext, q: str, make_cand) -> list[Candidate]:
+        """When api.bilibili.com search is 412-banned, the public search page HTML still
+        embeds video cards (bvid + title). Use them as candidates."""
+        ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        try:
+            r = ctx.http.client.get("https://search.bilibili.com/video",
+                                    params={"keyword": q, "order": "pubdate", "page": 1},
+                                    headers={"User-Agent": ua, "Referer": "https://www.bilibili.com/"}, timeout=15)
+            if r.status_code != 200:
+                return []
+            txt = r.text
+            got: list[Candidate] = []
+            rx = re.compile(r'bvid:"(BV[0-9A-Za-z]{10})",title:"((?:[^"\\]|\\.)*)"')
+            for i, m in enumerate(rx.finditer(txt)):
+                bv, raw = m.group(1), m.group(2)
+                try:
+                    title = json.loads('"' + raw + '"')
+                except Exception:
+                    title = raw.replace("\\u002F", "/").replace("\\/", "/")
+                c = make_cand(q, i, {"bvid": bv, "title": title, "author": "",
+                                     "description": "", "pic": ""}, 0.55, f"bilibili:html:{q}")
+                if c is not None:
+                    got.append(c)
+            if got:
+                ctx.info(f"[B站] API 受限，已从搜索页 HTML 提取 {len(got)} 条候选：{q}")
+            return got
+        except Exception:
+            return []
+
+    def _search_page(self, ctx: SearchContext, params: dict, headers: dict) -> Optional[dict]:
+        """Bilibili search API intermittently returns HTTP 412; retry with short backoff."""
+        for attempt in range(6):
+            if ctx.cancelled or ctx.expired():
+                return None
+            try:
+                r = ctx.http.client.get("https://api.bilibili.com/x/web-interface/search/type",
+                                         params=params, headers=headers, timeout=12)
+                if r.status_code == 200:
+                    data = r.json()
+                    if isinstance(data, dict) and data.get("code") == 0:
+                        return data
+                if r.status_code not in (412, 429, 500, 502, 503, 504):
+                    break
+            except Exception:
+                pass
+            time.sleep(0.6 + attempt * 0.5)
+        return None
+
     def search(self, ctx: SearchContext) -> list[Candidate]:
         out: list[Candidate] = []
         seen: set[str] = set()
         headers = self._headers(ctx)
         from ..media import format_tc  # local import to avoid adapter import cycles
-        # Warm up cookies on homepage first; API returns HTTP 412 without buvid3/b_nut.
         try:
             ctx.http.request("GET", self.homepage, headers={"User-Agent": headers["User-Agent"]}, retries=1)
             headers = self._headers(ctx)
         except Exception as exc:
             ctx.warning(f"[B站] 首页 Cookie 预热失败（仍尝试 API）: {type(exc).__name__}")
         used_queries = 0
+        author_candidates: list[Candidate] = []
+
+        def make_cand(q: str, rank: int, it: dict, hint: float, source: str) -> Optional[Candidate]:
+            bv = str(it.get("bvid") or "").strip()
+            if not bv or bv in seen:
+                return None
+            seen.add(bv)
+            pic = str(it.get("pic") or "").replace("\\/", "/")
+            if pic.startswith("//"):
+                pic = "https:" + pic
+            dur = self._parse_duration(it.get("duration"))
+            title = _clean_text(it.get("title") or "")
+            author = _clean_text(it.get("author") or "")
+            return Candidate(
+                platform="bilibili", kind="video", title=title,
+                page_url=f"https://www.bilibili.com/video/{bv}", image_url=pic,
+                author=author, published_at=str(it.get("pubdate") or ""), query=q,
+                source=source, external_id=bv, thumb_url=pic, similarity_hint=hint,
+                extra={
+                    "bvid": bv, "duration": dur, "duration_text": str(it.get("duration") or ""),
+                    "search_rank": rank + 1, "referer": "https://www.bilibili.com/",
+                    "cover": pic, "description": _clean_text(it.get("description") or "", 200),
+                },
+            )
+
         for q in ctx.current_queries():
-            if not ctx.check_budget() or len(out) >= ctx.max_results or used_queries >= ctx.max_queries:
+            if not ctx.check_budget() or used_queries >= ctx.max_queries:
                 break
             used_queries += 1
             q_count = 0
-            for page in range(1, ctx.max_pages + 1):
-                if not ctx.check_budget() or len(out) >= ctx.max_results:
+            ql = q.strip().lower()
+            latin_only = bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_\-]{2,24}", q.strip()))
+            author_mode = False
+            need_prefilter = False
+            q_cands: list[Candidate] = []
+            page_cap = ctx.max_pages
+            result_cap = ctx.max_results
+            page = 0
+            while page < page_cap:
+                page += 1
+                if not ctx.check_budget():
                     break
-                try:
-                    data = ctx.http.get_json(
-                        "https://api.bilibili.com/x/web-interface/search/type",
-                        params={"search_type": "video", "keyword": q, "page": page},
-                        headers=headers, referer="https://search.bilibili.com/", retries=2,
-                    )
-                except Exception as exc:
-                    ctx.warning(f"[B站] 搜索失败: {type(exc).__name__}: {str(exc)[:100]}", query=q, page=page)
+                if len(out) >= result_cap and not author_mode:
                     break
-                if not isinstance(data, dict) or data.get("code") != 0:
-                    ctx.warning(f"[B站] 搜索返回异常 code={(data or {}).get('code')} msg={(data or {}).get('message')}",
-                                query=q, page=page)
+                params = {"search_type": "video", "keyword": q, "page": page}
+                if latin_only or author_mode:
+                    params["order"] = "pubdate"
+                data = self._search_page(ctx, params, headers)
+                if data is None:
+                    ctx.warning(f"[B站] 搜索接口多次 412/异常，本页放弃", query=q, page=page)
+                    fb = self._search_html_fallback(ctx, q, make_cand)
+                    if fb:
+                        out.extend(fb)
+                        q_cands.extend(fb)
+                        need_prefilter = True
                     break
                 arr = ((data.get("data") or {}).get("result") or [])
                 if not arr:
                     break
-                latin_only = bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_\-]{2,24}", q.strip()))
+                if page == 1 and latin_only:
+                    same_author = sum(1 for it in arr if _clean_text(it.get("author") or "").lower() == ql)
+                    if same_author >= 6:
+                        author_mode = True
+                        need_prefilter = True
+                        page_cap = max(ctx.max_pages, 16)
+                        result_cap = max(ctx.max_results, 320)
+                        ctx.info(f"[B站] 检索词「{q}」命中 UP 主主页，改按最新投稿全量枚举（最多 {page_cap} 页）")
                 for rank, it in enumerate(arr):
                     if not isinstance(it, dict):
                         continue
                     bv = str(it.get("bvid") or "").strip()
                     if not bv or bv in seen:
                         continue
-                    seen.add(bv)
-                    pic = str(it.get("pic") or "").replace("\\/", "/")
-                    if pic.startswith("//"):
-                        pic = "https:" + pic
-                    dur = self._parse_duration(it.get("duration"))
-                    title = _clean_text(it.get("title") or "")
                     author = _clean_text(it.get("author") or "")
+                    title = _clean_text(it.get("title") or "")
                     desc = _clean_text(it.get("description") or "", 200)
-                    ql = q.strip().lower()
+                    if author_mode:
+                        if author.lower() != ql:
+                            continue
+                        cand = make_cand(q, rank, it, 0.55, f"bilibili:author:{q}")
+                        if cand is not None:
+                            out.append(cand)
+                            author_candidates.append(cand)
+                            q_cands.append(cand)
+                            q_count += 1
+                        continue
                     hint = 0.0
                     if ql and ql == author.lower():
                         hint = 0.95
@@ -669,37 +916,56 @@ class BilibiliAdapter(BaseAdapter):
                         hint = 0.85
                     elif ql and ql in title.lower():
                         hint = 0.70
-                    # For a single Latin token (uploader/watermark OCR), drop unrelated search noise.
                     if latin_only and hint < 0.5:
                         hay = f"{title} {author} {desc}".lower()
                         if ql not in hay:
                             continue
-                    q_count += 1
-                    out.append(Candidate(
-                        platform="bilibili",
-                        kind="video",
-                        title=title,
-                        page_url=f"https://www.bilibili.com/video/{bv}",
-                        image_url=pic,
-                        author=author,
-                        published_at=str(it.get("pubdate") or ""),
-                        query=q,
-                        source=f"bilibili:search:{q}",
-                        external_id=bv,
-                        thumb_url=pic,
-                        similarity_hint=hint,
-                        extra={
-                            "bvid": bv, "duration": dur, "duration_text": str(it.get("duration") or ""),
-                            "search_rank": rank + 1, "referer": "https://www.bilibili.com/",
-                            "cover": pic, "description": _clean_text(it.get("description") or "", 200),
-                        },
-                    ))
-                    if len(out) >= ctx.max_results:
+                    cand = make_cand(q, rank, it, hint, f"bilibili:search:{q}")
+                    if cand is not None:
+                        out.append(cand)
+                        q_cands.append(cand)
+                        q_count += 1
+                    if len(out) >= result_cap and not author_mode:
                         break
-                if len(arr) < 20 or len(out) >= ctx.max_results:
+                if len(arr) < 20:
                     break
+            if author_mode:
+                fb = self._search_html_fallback(ctx, q, make_cand)
+                if fb:
+                    out.extend(fb)
+                    q_cands.extend(fb)
+                    need_prefilter = True
             ctx.info(f"[B站] 检索词「{q}」→ {q_count} 条视频候选")
+            if need_prefilter and q_cands:
+                self._author_danmaku_prefilter(ctx, q_cands, headers, list(ctx.queries))
         return out
+
+    def _mobile_stream(self, ctx: SearchContext, bv: str) -> Optional[tuple[str, dict]]:
+        """Fallback when api.bilibili.com returns 412: mobile video page still exposes
+        cid and a playable HTML5 stream URL."""
+        mua = ("Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) "
+               "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148")
+        try:
+            r = ctx.http.client.get(f"https://m.bilibili.com/video/{bv}",
+                                    headers={"User-Agent": mua, "Referer": "https://www.bilibili.com/"}, timeout=15)
+            if r.status_code != 200:
+                return None
+            txt = r.text
+            m = re.search(r'"cid":(\d+)', txt)
+            if m:
+                cand_cid = int(m.group(1))
+            else:
+                cand_cid = 0
+            um = re.search(r'(https:\\u002F\\u002F[^"\\]+(?:\\u002F[^"\\]+)*)', txt)
+            if not um:
+                um = re.search(r'(https:\\/\\/upos[^"\\]+)', txt)
+            if not um:
+                return None
+            url = um.group(1).encode().decode("unicode_escape")
+            hdrs = {"User-Agent": mua, "Referer": "https://www.bilibili.com/"}
+            return url, hdrs
+        except Exception:
+            return None
 
     def prepare_video(self, cand: Candidate, ctx: SearchContext) -> Optional[tuple[str, dict]]:
         bv = cand.external_id or cand.extra.get("bvid")
@@ -733,6 +999,10 @@ class BilibiliAdapter(BaseAdapter):
                 raise AdapterError(f"playurl 未返回直链 code={play.get('code') if play else None}")
             return durl[0].get("url"), dict(headers)
         except Exception as exc:
+            fb = self._mobile_stream(ctx, bv)
+            if fb:
+                ctx.info(f"[B站] 主接口解析直链失败，已切换移动端页面直链：{bv}")
+                return fb
             ctx.warning(f"[B站] 解析视频直链失败 {bv}: {exc}")
             return None
 
@@ -746,25 +1016,50 @@ class BilibiliAdapter(BaseAdapter):
         if not bv:
             return []
         headers = self._headers(ctx)
+        dm_times = [float(t) for t in (cand.extra.get("danmaku_times") or [])]
+
+        def dm_windows(dur: float) -> list[tuple[float, float]]:
+            out_w: list[tuple[float, float]] = []
+            for t in sorted(set(round(x, 1) for x in dm_times)):
+                if dur > 0 and t > dur:
+                    continue
+                a, b = max(0.0, t - half_span), (min(dur, t + half_span) if dur > 0 else t + half_span)
+                if any(min(b, wb) - max(a, wa) > half_span * 0.4 for wa, wb in out_w):
+                    continue
+                out_w.append((a, b))
+                if len(out_w) >= max(1, int(limit)):
+                    break
+            return out_w
+
         try:
-            view = ctx.http.get_json(
-                "https://api.bilibili.com/x/web-interface/view",
-                params={"bvid": bv}, headers=headers, referer="https://www.bilibili.com/",
-            )
-            if not view or view.get("code") != 0:
-                return []
-            vd = view.get("data") or {}
-            cid = vd.get("cid")
-            duration = float(vd.get("duration") or cand.extra.get("duration") or 0)
+            cid = cand.extra.get("cid")
+            duration = float(cand.extra.get("duration") or 0)
+            if not cid:
+                view = ctx.http.get_json(
+                    "https://api.bilibili.com/x/web-interface/view",
+                    params={"bvid": bv}, headers=headers, referer="https://www.bilibili.com/",
+                    retries=1,
+                )
+                if view and view.get("code") == 0:
+                    vd = view.get("data") or {}
+                    cid = vd.get("cid")
+                    duration = float(vd.get("duration") or duration or 0)
+                    cand.extra["cid"] = cid
+                    cand.extra["duration"] = int(duration)
             if not cid or duration <= 0:
-                return []
-            cand.extra["cid"] = cid
-            cand.extra["duration"] = int(duration)
-            shot = ctx.http.get_json(
-                "https://api.bilibili.com/x/player/videoshot",
-                params={"bvid": bv, "cid": cid, "index": 1},
-                headers=headers, referer="https://www.bilibili.com/", retries=1,
-            )
+                w = dm_windows(duration)
+                if w:
+                    ctx.info("[B站] 元数据接口不可用，直接使用弹幕线索时间窗：" +
+                             "、".join(f"{format_tc(a)}-{format_tc(b)}" for a, b in w))
+                return w
+            try:
+                shot = ctx.http.get_json(
+                    "https://api.bilibili.com/x/player/videoshot",
+                    params={"bvid": bv, "cid": cid, "index": 1},
+                    headers=headers, referer="https://www.bilibili.com/", retries=1,
+                )
+            except Exception:
+                shot = {}
             sd = (shot or {}).get("data") or {}
             images = sd.get("image") or []
             index = sd.get("index") or []
@@ -773,7 +1068,11 @@ class BilibiliAdapter(BaseAdapter):
             x_size = int(sd.get("img_x_size") or 480)
             y_size = int(sd.get("img_y_size") or 270)
             if not images:
-                return []
+                w = dm_windows(duration)
+                if w:
+                    ctx.info("[B站] storyboard 不可用，使用弹幕线索时间窗：" +
+                             "、".join(f"{format_tc(a)}-{format_tc(b)}" for a, b in w))
+                return w
             # Cap network work; 24 sheets * 100 cells covers ~4h.
             images = images[:30]
             downloaded: dict[int, bytes] = {}
@@ -795,7 +1094,7 @@ class BilibiliAdapter(BaseAdapter):
             with ThreadPoolExecutor(max_workers=4) as pool:
                 list(pool.map(fetch, list(enumerate(images))))
             if not downloaded:
-                return []
+                return dm_windows(duration)
             cells_per_sheet = max(1, x_len * y_len)
             total_cells = len(images) * cells_per_sheet
             scored: list[tuple[float, float]] = []
@@ -831,23 +1130,41 @@ class BilibiliAdapter(BaseAdapter):
                         if t < 0 or t > duration:
                             continue
                         scored.append((float(sc), t))
-            if not scored:
+            dm_times = [float(t) for t in (cand.extra.get("danmaku_times") or []) if 0 <= float(t) <= duration]
+            windows: list[tuple[float, float]] = []
+            for t in sorted(set(round(x, 1) for x in dm_times)):
+                a, b = max(0.0, t - half_span), min(duration, t + half_span)
+                if any(min(b, wb) - max(a, wa) > half_span * 0.4 for wa, wb in windows):
+                    continue
+                windows.append((a, b))
+                if len(windows) >= max(1, int(limit)):
+                    break
+            if windows:
+                ctx.info(
+                    f"[B站] 弹幕文字线索定位到 {len(dm_times)} 个时间点，优先生成 {len(windows)} 个精确时间窗："
+                    + "、".join(f"{format_tc(a)}-{format_tc(b)}" for a, b in windows)
+                )
+                # Danmaku text gives a precise time range; do not waste time scanning extra storyboard windows.
+                return sorted(windows)
+            if scored:
+                scored.sort(key=lambda x: -x[0])
+                for sc, t in scored:
+                    if len(windows) >= max(1, int(limit)):
+                        break
+                    a, b = max(0.0, t - half_span), min(duration, t + half_span)
+                    if any(min(b, wb) - max(a, wa) > half_span * 0.6 for wa, wb in windows):
+                        continue
+                    windows.append((a, b))
+                if not dm_times:
+                    ctx.info(
+                        f"[B站] storyboard 预筛 {len(scored)} 帧，选中 {len(windows)} 个时间窗："
+                        + "、".join(f"{format_tc(a)}-{format_tc(b)}" for a, b in windows)
+                        + f"（最高粗分 {scored[0][0]:.3f}）"
+                    )
+            if not windows:
                 ctx.info(f"[B站] storyboard 预览图未找到相似场景（{bv}）")
                 return []
-            scored.sort(key=lambda x: -x[0])
-            picked: list[tuple[float, float]] = []
-            for sc, t in scored:
-                if any(abs(t - pt) < half_span * 1.1 for _, pt in picked):
-                    continue
-                picked.append((sc, t))
-                if len(picked) >= max(1, int(limit)):
-                    break
-            windows = sorted((max(0.0, t - half_span), min(duration, t + half_span)) for _, t in picked)
-            ctx.info(
-                f"[B站] storyboard 预筛 {len(scored)} 帧，选中 {len(picked)} 个时间窗："
-                + "、".join(f"{format_tc(a)}-{format_tc(b)}" for a, b in windows)
-                + f"（最高粗分 {picked[0][0]:.3f}）"
-            )
+            windows.sort()
             return windows
         except Exception as exc:
             ctx.warning(f"[B站] storyboard 预筛失败 {bv}: {type(exc).__name__}: {str(exc)[:120]}")

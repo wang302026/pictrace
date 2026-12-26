@@ -41,7 +41,7 @@ class AppConfig:
     reports_dir: Path
     logs_dir: Path
     static_dir: Path
-    version: str = "1.1.0"
+    version: str = "1.1.1"
     auth_user: str = ""
     auth_password: str = ""
     allow_private_urls: bool = False
@@ -67,7 +67,7 @@ class AppConfig:
             reports_dir=data_dir / "reports",
             logs_dir=data_dir / "logs",
             static_dir=base_dir / "app" / "static",
-            version=os.getenv("PICTRACE_VERSION", "1.1.0"),
+            version=os.getenv("PICTRACE_VERSION", "1.1.1"),
             auth_user=os.getenv("PICTRACE_AUTH_USER", ""),
             auth_password=os.getenv("PICTRACE_AUTH_PASSWORD", ""),
             allow_private_urls=env_bool("PICTRACE_ALLOW_PRIVATE_URLS", False),

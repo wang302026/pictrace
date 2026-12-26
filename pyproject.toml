@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pictrace"
-version = "1.1.0"
+version = "1.1.1"
 description = "PictTrace · 溯影 — self-hosted multi-platform image provenance and frame-accurate video matching"
 readme = "README.md"
 requires-python = ">=3.11"
